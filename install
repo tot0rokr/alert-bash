@@ -35,6 +35,7 @@ ASSUME_YES=0
 NO_BASHRC=0
 NO_TMUX=0
 THRESHOLD='5'
+THRESHOLD_SET=0
 BELL_ACTION='other'
 BACKENDS_FLAG=''
 BACKENDS=''
@@ -76,7 +77,7 @@ parse_args() {
             --yes|--all)        ASSUME_YES=1 ;;
             --no-bashrc)        NO_BASHRC=1 ;;
             --no-tmux)          NO_TMUX=1 ;;
-            --threshold=*)      THRESHOLD=${1#*=} ;;
+            --threshold=*)      THRESHOLD=${1#*=}; THRESHOLD_SET=1 ;;
             --bell-action=*)    BELL_ACTION=${1#*=} ;;
             --backends=*)       BACKENDS_FLAG=${1#*=} ;;
             -h|--help)          usage; exit 0 ;;
@@ -230,10 +231,32 @@ step_check_layout() {
     fi
 }
 
+# Read `export VAR=<value>` from inside the current bell-bash block ($BASHRC),
+# stripping one layer of surrounding quotes. Empty if the block/var is absent.
+# Used to keep a plain re-run from resetting user-customised values.
+current_block_var() {
+    local var="$1" line val
+    [[ -f "$BASHRC" ]] || return 0
+    line="$(get_block "$BASHRC" | grep -m1 "^export ${var}=" || true)"
+    [[ -n "$line" ]] || return 0
+    val="${line#export ${var}=}"
+    val="${val#[\"\']}"; val="${val%[\"\']}"
+    printf '%s' "$val"
+}
+
 step_choose_backends() {
     if [[ -n "$BACKENDS_FLAG" ]]; then
         BACKENDS=$BACKENDS_FLAG
         log "Using --backends=$BACKENDS"
+        return
+    fi
+    # Idempotent re-run: keep the backends already in the block (unless
+    # --backends was passed above).
+    local existing
+    existing="$(current_block_var BELL_BASH_BACKENDS)"
+    if [[ -n "$existing" ]]; then
+        BACKENDS=$existing
+        log "Preserving existing backends: $BACKENDS"
         return
     fi
     local list='bel'
@@ -451,6 +474,12 @@ main() {
     fi
     step_check_layout
     step_choose_backends
+    # Idempotent re-run: keep the existing threshold unless --threshold was given.
+    if (( ! THRESHOLD_SET )); then
+        local existing_thr
+        existing_thr="$(current_block_var BELL_BASH_THRESHOLD)"
+        [[ -n "$existing_thr" ]] && THRESHOLD=$existing_thr
+    fi
     step_install_bashrc
     step_install_tmux
     step_cleanup_legacy_skill
