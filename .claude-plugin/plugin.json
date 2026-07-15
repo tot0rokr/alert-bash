@@ -1,0 +1,10 @@
+{
+    "name": "bell",
+    "description": "Long-running command + Claude Code notifications (terminal BEL, desktop toast, optional Slack/Discord webhook) via bell-send. Provides the /bell:bell skill; the installer wires Stop/Notification hooks via a bundled claude-settings.json loaded with --settings.",
+    "version": "0.1.0",
+    "author": {
+        "name": "tot0rokr"
+    },
+    "homepage": "https://github.com/tot0rokr/bell-bash",
+    "repository": "https://github.com/tot0rokr/bell-bash"
+}

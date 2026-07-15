@@ -25,7 +25,6 @@ REPO_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 INSTALL_DIR=${BELL_BASH_HOME:-$REPO_DIR}
 BASHRC=${BELL_BASH_BASHRC:-$HOME/.bashrc}
 TMUXCONF=${BELL_BASH_TMUXCONF:-$HOME/.tmux.conf}
-SKILL_LINK=${BELL_BASH_SKILL_LINK:-$HOME/.claude/skills/bell}
 
 BEGIN_MARKER='# >>> bell-bash >>>'
 END_MARKER='# <<< bell-bash <<<'
@@ -35,7 +34,6 @@ ACTION='install'
 ASSUME_YES=0
 NO_BASHRC=0
 NO_TMUX=0
-NO_SKILL=0
 THRESHOLD='5'
 BELL_ACTION='other'
 BACKENDS_FLAG=''
@@ -63,7 +61,6 @@ Usage: ./install [OPTIONS]
                            so user settings are never silently clobbered.)
   --no-bashrc              Don't touch ~/.bashrc.
   --no-tmux                Don't touch ~/.tmux.conf.
-  --no-skill               Don't offer the Claude Code skill symlink.
   --threshold=N            Auto-trigger threshold in seconds (default 5).
   --bell-action=VAL        none|current|other|any for tmux (default other).
   --backends=LIST          Comma-separated backend list (default bel; skips
@@ -79,7 +76,6 @@ parse_args() {
             --yes|--all)        ASSUME_YES=1 ;;
             --no-bashrc)        NO_BASHRC=1 ;;
             --no-tmux)          NO_TMUX=1 ;;
-            --no-skill)         NO_SKILL=1 ;;
             --threshold=*)      THRESHOLD=${1#*=} ;;
             --bell-action=*)    BELL_ACTION=${1#*=} ;;
             --backends=*)       BACKENDS_FLAG=${1#*=} ;;
@@ -264,6 +260,15 @@ build_bashrc_block() {
     # Put bell-send on PATH so scripts and agents can call it directly.
     printf 'export PATH="%s/bin:$PATH"\n' "$INSTALL_DIR"
     printf 'source "%s/bell"\n' "$INSTALL_DIR"
+    # Register this repo with the array-based `claude` wrapper: the plugin dir
+    # (--plugin-dir) supplies the /bell:bell skill; claude-settings.json
+    # (--settings, merged additively) supplies the Stop/Notification hooks.
+    # Claude Code does NOT fire hooks from a --plugin-dir plugin, so the hooks
+    # ride in via --settings — and ~/.claude/settings.json stays untouched.
+    printf 'declare -p CLAUDE_PLUGIN_DIRS >/dev/null 2>&1 || CLAUDE_PLUGIN_DIRS=()\n'
+    printf 'case " ${CLAUDE_PLUGIN_DIRS[*]} " in *" %s "*) ;; *) CLAUDE_PLUGIN_DIRS+=(%s) ;; esac\n' "$INSTALL_DIR" "$INSTALL_DIR"
+    printf 'declare -p CLAUDE_SETTINGS_FILES >/dev/null 2>&1 || CLAUDE_SETTINGS_FILES=()\n'
+    printf 'case " ${CLAUDE_SETTINGS_FILES[*]} " in *" %s/claude-settings.json "*) ;; *) CLAUDE_SETTINGS_FILES+=(%s/claude-settings.json) ;; esac\n' "$INSTALL_DIR" "$INSTALL_DIR"
     printf '%s\n' "$END_MARKER"
 }
 
@@ -368,36 +373,20 @@ step_install_tmux() {
     fi
 }
 
-step_install_skill() {
-    if (( NO_SKILL )); then
-        log "Skipping Claude skill (--no-skill)"
-        return
+# The Claude Code skill now ships with the plugin (skills/bell/, discovered when
+# the plugin dir is loaded via --plugin-dir). Older installs symlinked it into
+# ~/.claude/skills/bell; a leftover symlink would register a duplicate `bell`
+# skill, so remove it — but only when it points at THIS repo.
+step_cleanup_legacy_skill() {
+    local legacy_link="$HOME/.claude/skills/bell"
+    [[ -L "$legacy_link" ]] || return 0
+    local cur
+    cur=$(readlink -f "$legacy_link" 2>/dev/null || true)
+    if [[ "$cur" == "$(readlink -f "$REPO_DIR/skills/bell" 2>/dev/null)" ]]; then
+        rm -f "$legacy_link"
+        log "Removed legacy skill symlink $legacy_link (skill now ships with the plugin)"
     fi
-    local repo_skill="$REPO_DIR/skills/bell"
-    if [[ ! -d "$repo_skill" ]]; then
-        return
-    fi
-    if ! ask_yn "Link Claude Code skill into $SKILL_LINK?" yes; then
-        log "Skipped Claude skill"
-        return
-    fi
-    mkdir -p "$(dirname "$SKILL_LINK")"
-    if [[ -L "$SKILL_LINK" ]]; then
-        local cur
-        cur=$(readlink -f "$SKILL_LINK" 2>/dev/null || true)
-        if [[ "$cur" == "$(readlink -f "$repo_skill")" ]]; then
-            log "Skill already linked: $SKILL_LINK → $repo_skill"
-            return
-        fi
-        warn "$SKILL_LINK already points to $cur — leaving it alone"
-        return
-    fi
-    if [[ -e "$SKILL_LINK" ]]; then
-        warn "$SKILL_LINK exists and is not a symlink — leaving it alone"
-        return
-    fi
-    ln -s "$repo_skill" "$SKILL_LINK"
-    log "Linked $SKILL_LINK → $repo_skill"
+    return 0
 }
 
 do_uninstall() {
@@ -414,17 +403,8 @@ do_uninstall() {
         log "Removed bell-bash block from $TMUXCONF"
         touched=1
     fi
-    # Remove the skill symlink only when it resolves to *our* repo — don't
-    # touch a link the user pointed elsewhere intentionally.
-    if [[ -L "$SKILL_LINK" ]]; then
-        local cur
-        cur=$(readlink -f "$SKILL_LINK" 2>/dev/null || true)
-        if [[ "$cur" == "$(readlink -f "$REPO_DIR/skills/bell" 2>/dev/null)" ]]; then
-            rm -f "$SKILL_LINK"
-            log "Removed Claude skill symlink $SKILL_LINK"
-            touched=1
-        fi
-    fi
+    # Clean up a leftover skill symlink from older (pre-plugin) installs.
+    step_cleanup_legacy_skill
     if (( ! touched )); then
         log "Nothing to uninstall."
         return
@@ -442,6 +422,9 @@ step_summary() {
   backends:   ${BACKENDS}
   library:    ${INSTALL_DIR}/bell
   CLI:        ${INSTALL_DIR}/bin/bell-send
+  Claude Code: skill \`/bell:bell\` via CLAUDE_PLUGIN_DIRS (--plugin-dir);
+               Stop/Notification hooks via CLAUDE_SETTINGS_FILES (--settings,
+               merged) — your ~/.claude/settings.json is left untouched.
 
 Updates: \`cd ${INSTALL_DIR} && git pull\` — no install rerun needed
 unless you want to change threshold/backends/bell-action.
@@ -470,7 +453,7 @@ main() {
     step_choose_backends
     step_install_bashrc
     step_install_tmux
-    step_install_skill
+    step_cleanup_legacy_skill
     step_summary
 }
 
